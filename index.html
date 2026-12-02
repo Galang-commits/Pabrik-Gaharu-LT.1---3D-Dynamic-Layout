@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pabrik Gaharu LT.1 - 3D Dynamic Layout</title>
+<style>
+:root{--bg:#0b1118;--panel:rgba(15,23,32,.9);--text:#e6edf3;--muted:#8b98a5;--line:rgba(148,163,184,.25);--accent:#38bdf8}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){--bg:#dfe6ee;--panel:rgba(255,255,255,.93);--text:#0f172a;--muted:#475569;--line:rgba(15,23,42,.15);--accent:#0369a1}}
+:root[data-theme="dark"]{--bg:#0b1118;--panel:rgba(15,23,32,.9);--text:#e6edf3;--muted:#8b98a5;--line:rgba(148,163,184,.25);--accent:#38bdf8}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#panel,#info{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;backdrop-filter:blur(6px);box-sizing:border-box}
+#panel{top:calc(env(safe-area-inset-top,0px) + 12px);left:12px;width:260px}
+#info{bottom:calc(env(safe-area-inset-bottom,0px) + 12px);right:12px;width:300px;max-width:calc(100vw - 24px)}
+h1{font-size:15px;margin:0 0 2px}
+.muted{color:var(--muted);font-size:12px}
+.row{display:flex;gap:6px;margin:10px 0}
+button{flex:1;padding:6px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer;font:inherit}
+button.on{background:var(--accent);color:#fff;border-color:transparent}
+label{display:flex;align-items:center;gap:8px;margin:6px 0}
+input[type=range]{flex:1}
+table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12px}
+td{padding:3px 0;border-bottom:1px solid var(--line)} td+td{text-align:right;font-variant-numeric:tabular-nums}
+#tip{position:fixed;display:none;pointer-events:none;background:var(--panel);border:1px solid var(--line);padding:4px 8px;border-radius:6px;font-size:12px;white-space:nowrap}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.lbl{position:absolute;left:0;top:0;white-space:nowrap;font-size:11px;padding:2px 6px;border-radius:4px;background:rgba(11,17,24,.75);color:#e6edf3}
+.lbl.dim{background:transparent;color:#facc15;font-weight:600;font-size:12px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="labels"></div>
+<div id="panel">
+  <h1>Pabrik Gaharu LT.1</h1>
+  <div class="muted">3D layout, site 200 x 125 m, plan scale 1:700</div>
+  <div class="muted" style="margin-top:8px"><b>Area UPC:</b> 11 pipe lines (P1-P11), Extruder, Vacuum tank, Cooling tank, Haul-off, Cutter, Belling.<br><b>Produksi UPC:</b> 7 ceiling lines (C1-C7), Extruder, Calibration, Cooling tank, Haul-off, Cutter.<br><b>Material feed:</b> Mixer, Transfer hopper (5 m3), duct, Extruder hopper. Pipe: 8 mixers (MP1-MP8). Ceiling: 4 mixers (MC1-MC4).<br><b>Forklift lanes:</b> green = finished goods, orange = raw material to mixers, yellow = site road, purple = outbound trucks to Finished Goods Store MI.<br><b>Warehouses:</b> finished goods racks at the line ends. Raw material stocked with PVC resin and CaCO3 jumbo bags and additive small bags.</div>
+  <div class="row"><button id="bIso" class="on">Isometric</button><button id="bTop">Top view</button></div>
+  <label><input type="checkbox" id="cAnim" checked> Animation</label>
+  <label><input type="checkbox" id="cSpin"> Auto-rotate</label>
+  <label><input type="checkbox" id="cLbl" checked> Labels</label>
+  <label>Wall opacity <input type="range" id="rOp" min="15" max="100" value="38"></label>
+  <div class="muted">Drag to orbit, Shift+drag or right-drag to pan, wheel to zoom. Hover a building for its size, click to pin its dimensions.</div>
+</div>
+<div id="info"><b>Click a building</b><div class="muted">Pinned dimensions appear here.</div></div>
+<div id="tip"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const W = 200, D = 125;
+
+// ---------- Renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({canvas: $('c'), antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1118);
+scene.fog = new THREE.Fog(0x0b1118, 320, 700);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 1500);
+
+scene.add(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+sun.position.set(180, 220, 20);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, {left: -170, right: 170, top: 170, bottom: -170, far: 800});
+sun.shadow.camera.updateProjectionMatrix();
+sun.target.position.set(100, 0, 62.5);
+scene.add(sun.target); scene.add(sun);
+
+// Site ground and boundary (1 unit = 1 m; x = east, z = south, z=0 is the top edge of the plan)
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(W, D), new THREE.MeshStandardMaterial({color: 0x334155, roughness: 1}));
+ground.rotation.x = -Math.PI / 2; ground.position.set(W / 2, 0, D / 2); ground.receiveShadow = true;
+scene.add(ground);
+const siteLine = new THREE.LineLoop(
+  new THREE.BufferGeometry().setFromPoints([[0,.1,0],[W,.1,0],[W,.1,D],[0,.1,D]].map(p => new THREE.Vector3(...p))),
+  new THREE.LineBasicMaterial({color: 0xfacc15}));
+scene.add(siteLine);
+
+// ---------- Buildings: [name, x0, z0, x1, z1, height(m, assumed), color] ----------
+const Z = [
+  ['Gudang Row Material', 43, 11, 66, 56, 9, 0x94a3b8],
+  ['Area UPC (Extruder Hall)', 67, 11, 152, 56, 10, 0x60a5fa],
+  ['MPC 234', 157, 10, 182, 33, 9, 0xa78bfa],
+  ['Gudang MI (Upper)', 157, 33, 182, 56, 9, 0xa78bfa],
+  ['Office & Technical Room', 27, 11, 43, 56, 5, 0xfbbf24],
+  ['Security & Gardu PLN', 190, 0, 200, 10, 3.5, 0xf87171],
+  ['Finished Goods Store MI', 5.5, 71, 25.5, 124, 9, 0x34d399],
+  ['Gudang Baru MI', 25.5, 72, 61.5, 124, 10, 0x10b981],
+  ['Produksi UPC', 61.5, 72, 145.5, 118, 10, 0x38bdf8],
+  ['Raw Material Store', 157, 65, 194, 90, 6, 0xfb923c],
+  ['Workshop', 157, 91, 180, 117, 6, 0xf472b6],
+  ['Utility', 180, 91, 194, 117, 6, 0x64748b]
+];
+
+const pick = [], zoneMeshes = [], beacons = [], belts = [], spinners = [];
+const lblBox = $('labels'), labels = [];
+function addLbl(text, x, y, z, cls = '') {
+  const el = document.createElement('div');
+  el.className = 'lbl ' + cls; el.textContent = text; lblBox.appendChild(el);
+  labels.push({el, p: new THREE.Vector3(x, y, z)});
+}
+
+Z.forEach(([n, x0, z0, x1, z1, h, c]) => {
+  const w = x1 - x0, d = z1 - z0;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({color: c, roughness: .75, transparent: true, opacity: .38}));
+  m.position.set(x0 + w / 2, h / 2, z0 + d / 2);
+  m.castShadow = m.receiveShadow = true;
+  m.userData = {n, w, d, h, x0, x1, z0, z1};
+  scene.add(m); pick.push(m); zoneMeshes.push(m);
+
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry),
+    new THREE.LineBasicMaterial({color: 0x0b1118, transparent: true, opacity: .6}));
+  edge.position.copy(m.position); scene.add(edge);
+
+  const b = new THREE.Mesh(new THREE.SphereGeometry(.9, 12, 10), new THREE.MeshBasicMaterial({color: 0x22c55e}));
+  b.position.set(x0 + w / 2, h + 1.2, z0 + d / 2); scene.add(b); beacons.push(b);
+
+  addLbl(n, x0 + w / 2, h + 3, z0 + d / 2);
+});
+
+// ---------- Machines ----------
+const steel = (c, m = .5) => new THREE.MeshStandardMaterial({color: c, roughness: .4, metalness: m});
+
+// ---------- Process lines ----------
+// Area UPC: 11 pipe lines (Extruder > Vacuum tank > Cooling tank > Haul-off > Cutter > Belling)
+// Produksi UPC: 7 ceiling lines (Extruder > Calibration table > Cooling tank > Haul-off > Cutter / run-out)
+const lines = [];
+const lineMat = (c, a) => { const m = steel(c, .35); if (a) { m.transparent = true; m.opacity = a; } return m; };
+function part(g, geo, mat, x, y, z) {
+  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; g.add(m); return m;
+}
+const bx = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const zc = (a, b) => (a + b) / 2;
+
+function buildLine(kind, x, idx, S) {
+  const g = new THREE.Group(); scene.add(g);
+  if (S.flip) { g.position.z = S.flip; g.scale.z = -1; }   // mirror so the extruder end faces the mixer aisle
+  const pipe = kind === 'pipe';
+  const w = pipe ? 1.4 : 2.6;
+  const yP = .6;
+  // Extruder: motor, barrel, hopper
+  part(g, bx(w, 1.5, 1.8), lineMat(0x1d4ed8), x, .75, S.e0 + .9);
+  part(g, bx(w * .7, .9, S.e1 - S.e0 - 1.8), lineMat(0x64748b), x, 1.0, zc(S.e0 + 1.8, S.e1));
+  part(g, new THREE.CylinderGeometry(.8, .35, 1.2, 14), lineMat(0xe2e8f0, .45), x, 2.0, S.e0 + 2.8);
+  const fillMesh = part(g, new THREE.CylinderGeometry(.72, .33, 1.1, 14).translate(0, .55, 0), lineMat(0xfde68a), x, 1.45, S.e0 + 2.8);
+  // Vacuum / calibration, cooling, haul-off (tanks are translucent so the product is visible)
+  part(g, bx(w, 1.1, S.v[1] - S.v[0]), lineMat(0x2563eb, .55), x, .55, zc(S.v[0], S.v[1]));
+  part(g, bx(w, 1.1, S.c[1] - S.c[0]), lineMat(0x0ea5e9, .55), x, .55, zc(S.c[0], S.c[1]));
+  part(g, bx(w, 1.3, S.h[1] - S.h[0]), lineMat(0x475569), x, .65, zc(S.h[0], S.h[1]));
+  // Cutter
+  part(g, bx(w + .4, 1.8, 1.4), lineMat(0xef4444), x, .9, S.cut);
+  const blade = part(g, bx(w + .2, .15, .5), lineMat(0xfacc15), x, 1.9, S.cut);
+  // Final station: belling machine (pipe) or run-out table (ceiling)
+  let heat = null;
+  if (pipe) {
+    part(g, bx(1.8, 1.4, 3.2), lineMat(0xf59e0b), x, .7, S.end);
+    heat = part(g, bx(.5, .5, .5), lineMat(0x7f1d1d), x, 1.6, S.end);
+  } else {
+    part(g, bx(3, .5, 6), lineMat(0x94a3b8), x, .25, S.end);
+  }
+  // Continuous extrudate from the die to the cutter
+  const L = S.cut - S.e1;
+  const cyl = (r, h) => new THREE.CylinderGeometry(r, r, h, 14).rotateX(Math.PI / 2);
+  part(g, pipe ? cyl(.22, L) : bx(1.9, .1, L), lineMat(pipe ? 0xbfdbfe : 0xf8fafc), x, yP, zc(S.e1, S.cut));
+  // Moving print marks show the product travelling
+  const marks = [];
+  for (let k = 0; k < 3; k++) marks.push(part(g, pipe ? cyl(.25, .18) : bx(2.0, .12, .25), lineMat(pipe ? 0x1e3a8a : 0x38bdf8), x, yP, S.e1));
+  // Cut piece
+  const PL = pipe ? 3.5 : 4;
+  const pc = new THREE.Group(); g.add(pc);
+  part(pc, pipe ? cyl(.22, PL) : bx(1.9, .1, PL), lineMat(pipe ? 0xbfdbfe : 0xf8fafc), 0, 0, 0);
+  let bell = null;
+  if (pipe) bell = part(pc, cyl(.34, .5), lineMat(0x93c5fd), 0, 0, PL / 2 - .25);
+  pc.visible = false;
+  const start = S.cut + 2.5, stop = pipe ? S.end - 2.8 : S.end - .5;
+  const hop = {fill: .6, update(t) {
+    const P = 9, ph = ((t + idx * .53) % P) / P;
+    marks.forEach((m, k) => { m.position.z = S.e1 + ((t * 2.2 + k * L / 3) % L); });
+    const cutting = ph > .3 && ph < .4;
+    blade.position.y = cutting ? 1.9 - 1.1 * Math.sin(Math.PI * (ph - .3) / .1) : 1.9;
+    pc.visible = ph >= .38 && ph < .95;
+    const k = Math.min(1, Math.max(0, (ph - .38) / .42)), e = k * k * (3 - 2 * k);
+    pc.position.set(x, yP, start + (stop - start) * e);
+    if (bell) bell.visible = ph > .9;
+    if (heat) heat.material.emissive.setHex(ph > .8 && ph < .95 ? 0xff3b1a : 0x000000);
+    fillMesh.scale.y = Math.max(.03, this.fill);
+  }};
+  lines.push(hop);
+  return hop;
+}
+
+const PIPE = {e0: 13, e1: 19.5, v: [20.5, 28.5], c: [29.5, 36], h: [37, 39.5], cut: 41.5, end: 49.5, flip: 68};
+const CEIL = {e0: 74, e1: 80.5, v: [81.5, 87], c: [88, 93.5], h: [94.5, 97], cut: 99, end: 105};
+const pipeLines = [], ceilLines = [];
+for (let i = 0; i < 11; i++) pipeLines.push(buildLine('pipe', 72 + i * 7.5, i, PIPE));
+for (let i = 0; i < 7; i++) ceilLines.push(buildLine('ceil', 70 + i * 11, i, CEIL));
+
+for (let i = 0; i < 11; i++) addLbl('P' + (i + 1), 72 + i * 7.5, 3.8, 52);
+for (let i = 0; i < 7; i++) addLbl('C' + (i + 1), 70 + i * 11, 3.8, 77);
+[['Extruder', 52], ['Vacuum tank', 43.5], ['Cooling tank', 35.25], ['Haul-off', 29.75], ['Cutter', 26.5], ['Belling', 18.5]].forEach(([n, z]) => addLbl(n, 69, 3, z));
+[['Extruder', 77], ['Calibration', 84.25], ['Cooling tank', 90.75], ['Haul-off', 95.75], ['Cutter', 99], ['Run-out', 105]].forEach(([n, z]) => addLbl(n, 65, 3, z));
+
+// ---------- Raw-material supply: Mixer > Transfer hopper (5 m3) > duct > Extruder hopper ----------
+// 8 mixers feed the 11 pipe extruders (aisle south of Area UPC); 4 mixers feed the 7 ceiling extruders (aisle north of Produksi UPC).
+const supply = [];
+function seg(a, b, th, c) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), len = A.distanceTo(B);
+  if (len < .01) return;
+  const m = new THREE.Mesh(bx(th, th, len), lineMat(c));
+  m.position.copy(A).add(B).multiplyScalar(.5); m.lookAt(B); m.castShadow = true; scene.add(m);
+}
+function polyFlow(pts, n) {
+  const V = pts.map(p => new THREE.Vector3(...p)), segL = [];
+  let tot = 0;
+  for (let i = 1; i < V.length; i++) { const l = V[i].distanceTo(V[i - 1]); segL.push(l); tot += l; }
+  const ms = [];
+  for (let k = 0; k < n; k++) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(.28, 8, 6), new THREE.MeshBasicMaterial({color: 0xfacc15}));
+    m.visible = false; scene.add(m); ms.push(m);
+  }
+  return {set(on, prog) {
+    ms.forEach((m, k) => {
+      m.visible = on;
+      if (!on) return;
+      let s = ((prog + k / n) % 1) * tot, i = 0;
+      while (i < segL.length - 1 && s > segL[i]) { s -= segL[i]; i++; }
+      m.position.lerpVectors(V[i], V[i + 1], segL[i] > 0 ? Math.min(1, s / segL[i]) : 0);
+    });
+  }};
+}
+function buildSupply(name, off, mx, mz, hopZ, sgn, ls, hz, xz, xs, first) {
+  const g = new THREE.Group(); scene.add(g);
+  // Service platform (dudukan) and mixer
+  [[-1.7, -1.7], [1.7, -1.7], [-1.7, 1.7], [1.7, 1.7]].forEach(([a, b]) => part(g, bx(.3, 5, .3), lineMat(0x475569), mx + a, 2.5, mz + b));
+  part(g, bx(3.8, .25, 3.8), lineMat(0x64748b), mx, 5.12, mz);
+  part(g, new THREE.CylinderGeometry(1.4, 1.4, 2.4, 20), lineMat(0xcbd5e1, .5), mx, 6.45, mz);
+  const mixFill = part(g, new THREE.CylinderGeometry(1.3, 1.3, 2.2, 20).translate(0, 1.1, 0), lineMat(0xfde68a), mx, 5.3, mz);
+  const pad = part(g, bx(2.4, .12, .3), lineMat(0xef4444), mx, 6.4, mz);
+  part(g, bx(1.1, .9, 1.1), lineMat(0x1d4ed8), mx, 8.1, mz);
+  // Transfer hopper 5 m3
+  [[-.9, -.9], [.9, -.9], [-.9, .9], [.9, .9]].forEach(([a, b]) => part(g, bx(.2, 2, .2), lineMat(0x475569), mx + a, 1, hopZ + b));
+  part(g, new THREE.CylinderGeometry(1.1, 1.1, 2, 20), lineMat(0xe2e8f0, .5), mx, 3, hopZ);
+  part(g, new THREE.CylinderGeometry(1.1, .25, 1.4, 20), lineMat(0xe2e8f0, .5), mx, 1.3, hopZ);
+  const trFill = part(g, new THREE.CylinderGeometry(1.0, 1.0, 1.9, 20).translate(0, .95, 0), lineMat(0xfde68a), mx, 2.05, hopZ);
+  // Chute mixer > transfer hopper
+  const cA = [mx, 5.1, mz + 1.2 * sgn], cB = [mx, 4.1, hopZ];
+  seg(cA, cB, .5, 0x94a3b8);
+  const chute = polyFlow([cA, cB], 4);
+  // Duct transfer hopper > each extruder hopper
+  const px = mx + 1.1, flows = [];
+  seg([px, 3.3, hopZ], [px, 3.3, xz], .4, 0x94a3b8);
+  ls.forEach((l, i) => {
+    const xl = xs[i];
+    seg([px, 3.3, xz], [xl, 3.3, xz], .4, 0x94a3b8);
+    seg([xl, 3.3, xz], [xl, 3.3, hz], .4, 0x94a3b8);
+    seg([xl, 3.3, hz], [xl, 2.9, hz], .4, 0x94a3b8);
+    flows.push(polyFlow([[px, 3.3, hopZ], [px, 3.3, xz], [xl, 3.3, xz], [xl, 3.3, hz], [xl, 2.9, hz]], 5));
+  });
+  addLbl(name, mx, 9.4, mz);
+  if (first) addLbl('Transfer hopper 5 m³', mx, 4.8, hopZ);
+  let lastT = 0, ang = 0;
+  supply.push({update(t) {
+    const dt = Math.max(0, t - lastT); lastT = t;
+    const ph = ((t + off) % 24) / 24;
+    const mixing = ph > .08 && ph < .38;
+    ang += dt * (mixing ? 10 : 1.5); pad.rotation.y = ang;
+    const ml = ph < .1 ? ph / .1 : ph < .35 ? 1 : ph < .5 ? 1 - (ph - .35) / .15 : 0;
+    const tl = ph < .35 ? 0 : ph < .5 ? (ph - .35) / .15 : ph < .85 ? 1 - (ph - .5) / .35 : 0;
+    mixFill.scale.y = Math.max(.01, ml); trFill.scale.y = Math.max(.01, tl);
+    chute.set(ph > .35 && ph < .5, t * .9);
+    const dl = ph > .5 && ph < .85;
+    flows.forEach(f => f.set(dl, t * .6));
+    const fl = ph < .5 ? 1 - .75 * ((ph + .15) / .65) : ph < .85 ? .25 + .75 * ((ph - .5) / .35) : 1 - .75 * ((ph - .85) / .65);
+    ls.forEach(l => { l.fill = fl; });
+  }});
+}
+// Pipe: 8 mixers for 11 extruders
+[[0, 1], [2, 3], [4, 5], [6], [7], [8], [9], [10]].forEach((grp, n) => {
+  const xs = grp.map(i => 72 + i * 7.5), mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+  buildSupply('Mixer MP' + (n + 1), n * 3.1, mx, 58.2, 61.5, 1, grp.map(i => pipeLines[i]), 52.2, 53.8, xs, n === 0);
+});
+// Ceiling: 4 mixers for 7 extruders
+[[0, 1], [2, 3], [4, 5], [6]].forEach((grp, n) => {
+  const xs = grp.map(i => 70 + i * 11), mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+  buildSupply('Mixer MC' + (n + 1), 1.7 + n * 5.3, mx, 70, 66.8, -1, grp.map(i => ceilLines[i]), 76.8, 74.8, xs, n === 0);
+});
+
+// ---------- Finished goods warehouses (in front of the machine ends) and raw material stock ----------
+const cylZ = (r, h) => new THREE.CylinderGeometry(r, r, h, 10).rotateX(Math.PI / 2);
+const dm = new THREE.Object3D();
+const mtx = (x, y, z, ry) => { dm.position.set(x, y, z); dm.rotation.set(0, ry || 0, 0); dm.updateMatrix(); return dm.matrix.clone(); };
+function inst(geo, mats, cols, base) {
+  const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({color: base || 0xffffff, roughness: .8}), mats.length);
+  mats.forEach((m, i) => { im.setMatrixAt(i, m); if (cols) im.setColorAt(i, cols[i]); });
+  im.instanceMatrix.needsUpdate = true;
+  if (cols) im.instanceColor.needsUpdate = true;
+  im.frustumCulled = false; scene.add(im); return im;
+}
+function fgFloor(x0, z0, x1, z1, name, lx, ly, lz) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, z1 - z0), new THREE.MeshBasicMaterial({color: 0x22c55e, transparent: true, opacity: .22}));
+  m.rotation.x = -Math.PI / 2; m.position.set((x0 + x1) / 2, .12, (z0 + z1) / 2); scene.add(m);
+  const e = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[x0, .14, z0], [x1, .14, z0], [x1, .14, z1], [x0, .14, z1]].map(p => new THREE.Vector3(...p))), new THREE.LineBasicMaterial({color: 0x22c55e}));
+  scene.add(e);
+  addLbl(name, lx, ly, lz);
+}
+
+// Finished goods: pipe racks (6 m pipes, 3 tiers) at the north end of Area UPC, in front of the belling machines
+fgFloor(67.5, 11.3, 151.5, 13.9, 'Finished goods: pipe', 109.5, 4.6, 12.6);
+{
+  const pm = [], pc = [], pal = [0xe5e7eb, 0x93c5fd, 0xcbd5e1, 0xf1f5f9];
+  for (let i = 0; i < 13; i++) {
+    const xc = 68 + i * 6.3 + 3.1;
+    [[-3.05, -.6], [3.05, -.6], [-3.05, .6], [3.05, .6]].forEach(([a, b]) => part(scene, bx(.12, 3, .12), lineMat(0x2563eb), xc + a, 1.5, 12.6 + b));
+    for (let t = 0; t < 3; t++) {
+      const yb = .2 + t * .95;
+      part(scene, bx(6.2, .08, 1.3), lineMat(0xf97316), xc, yb, 12.6);
+      for (let k = 0; k < 5; k++) for (let l = 0; l < 2; l++) {
+        pm.push(mtx(xc, yb + .14 + l * .2, 12.6 - .5 + k * .25));
+        pc.push(new THREE.Color(pal[(i + t + k + l) % 4]));
+      }
+    }
+  }
+  inst(new THREE.CylinderGeometry(.1, .1, 6, 10).rotateZ(Math.PI / 2), pm, pc);
+}
+
+// Finished goods: ceiling panel stacks on pallets at the south end of Produksi UPC, in front of the cutters
+fgFloor(62.5, 111.8, 144.5, 117.6, 'Finished goods: ceiling', 103.5, 4.6, 114.7);
+{
+  const pm = [], sm = [], sc = [], pal = [0xf8fafc, 0xf1f5f9, 0xe7d9bd, 0xf5f5f4];
+  for (let i = 0; i < 27; i++) {
+    const x = 64 + i * 3;
+    pm.push(mtx(x, .075, 114.7));
+    for (let t = 0; t < 2; t++) { sm.push(mtx(x, .6 + t * .92, 114.7)); sc.push(new THREE.Color(pal[(i + t) % 4])); }
+  }
+  inst(bx(2.3, .15, 4.2), pm, null, 0x92400e);
+  inst(bx(2.2, .9, 4.1), sm, sc);
+}
+
+// Raw material warehouses: PVC resin and CaCO3 in jumbo bags (2 high), additives in small bags on pallets
+function stockRaw(x0, z0, x1, z1) {
+  const w = x1 - x0, d = z1 - z0, sw = (w - 3 - 5) / 2;
+  const nJ = Math.max(1, Math.floor(sw / 1.15)), nzJ = Math.max(1, Math.floor((d * .5 - 1.5) / 1.2)), nP = Math.max(1, Math.floor(sw / 1.45));
+  const jm = [], jc = [], bm = [], bc = [], pm = [];
+  const sideX = (side, i, step) => side === 0 ? x0 + 2.05 + i * step : x1 - 2.05 - i * step;
+  for (let side = 0; side < 2; side++) for (let i = 0; i < nJ; i++) for (let j = 0; j < nzJ; j++) for (let l = 0; l < 2; l++) {
+    jm.push(mtx(sideX(side, i, 1.15), .55 + l * 1.12, z0 + 2.1 + j * 1.2));
+    jc.push(new THREE.Color(side === 0 ? 0xf8fafc : 0xcbd5e1).multiplyScalar(.94 + ((i * 7 + j * 3 + l * 5) % 6) * .01));
+  }
+  const addCol = [0x3b82f6, 0xf59e0b, 0xef4444, 0x22c55e, 0xe5e7eb, 0xa855f7];
+  let n = 0;
+  for (let zr = z0 + d * .5 + 2; zr <= z1 - 1.8; zr += 1.8) for (let side = 0; side < 2; side++) for (let i = 0; i < nP; i++) {
+    const x = sideX(side, i, 1.45);
+    pm.push(mtx(x, .07, zr));
+    const col = new THREE.Color(addCol[n++ % 6]);
+    for (let l = 0; l < 5; l++) for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) {
+      bm.push(mtx(x + (a - .5) * .54, .22 + l * .17, zr + (b - .5) * .4));
+      bc.push(col);
+    }
+  }
+  inst(bx(1, 1.1, 1), jm, jc);
+  inst(bx(1.1, .14, 1.1), pm, null, 0x92400e);
+  inst(bx(.52, .16, .38), bm, bc);
+  const cz = z0 + 2.1 + nzJ * 1.2 / 2;
+  addLbl('PVC resin (jumbo bag)', x0 + 2.05 + nJ * 1.15 / 2, 3.6, cz);
+  addLbl('CaCO3 (jumbo bag)', x1 - 2.05 - nJ * 1.15 / 2, 3.6, cz);
+  addLbl('Additives (small bag)', (x0 + x1) / 2, 2.4, z0 + d * .75 + 1);
+}
+stockRaw(43, 11, 66, 56);     // Gudang Row Material
+stockRaw(157, 65, 194, 90);   // Raw Material Store
+
+// ---------- Forklift circulation ----------
+const forks = [];
+function lane(pts, color) {
+  const geo = bx(.35, .03, 1.2), mat = new THREE.MeshBasicMaterial({color});
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]), ang = Math.atan2(b[0] - a[0], b[1] - a[1]);
+    for (let s = .6; s < L; s += 2.2) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(a[0] + (b[0] - a[0]) * s / L, .13, a[1] + (b[1] - a[1]) * s / L); m.rotation.y = ang; scene.add(m);
+    }
+  }
+}
+function mkRoute(pts) {
+  const segL = pts.map((p, i) => { const q = pts[(i + 1) % pts.length]; return Math.hypot(q[0] - p[0], q[1] - p[1]); });
+  const total = segL.reduce((a, b) => a + b, 0);
+  return {total, at(dist) {
+    let s = dist % total, i = 0;
+    while (i < segL.length - 1 && s > segL[i]) { s -= segL[i]; i++; }
+    const a = pts[i], b = pts[(i + 1) % pts.length], k = segL[i] > 0 ? s / segL[i] : 0;
+    return {x: a[0] + (b[0] - a[0]) * k, z: a[1] + (b[1] - a[1]) * k, ry: Math.atan2(b[0] - a[0], b[1] - a[1]), seg: i};
+  }};
+}
+function mkFork(color, kind) {
+  const g = new THREE.Group(); scene.add(g);
+  part(g, bx(1.5, 1.0, 2.4), lineMat(color), 0, .75, 0);
+  part(g, bx(1.4, .8, .5), lineMat(0x1f2937), 0, .7, -1.3);
+  [[-.65, -.6], [.65, -.6], [-.65, .5], [.65, .5]].forEach(([a, b]) => part(g, bx(.08, 1.1, .08), lineMat(0x111827), a, 1.8, b));
+  part(g, bx(1.5, .08, 1.3), lineMat(0x111827), 0, 2.38, -.05);
+  [-.3, .3].forEach(a => part(g, bx(.12, 2.4, .12), lineMat(0x6b7280), a, 1.2, 1.3));
+  [-.45, .45].forEach(a => part(g, bx(.14, .08, 1.5), lineMat(0x6b7280), a, .14, 2.1));
+  [[-.7, -.8], [.7, -.8], [-.7, .8], [.7, .8]].forEach(([a, b]) => part(g, new THREE.CylinderGeometry(.3, .3, .25, 12).rotateZ(Math.PI / 2), lineMat(0x111827), a, .3, b));
+  const A = new THREE.Group(), B = new THREE.Group(); g.add(A); g.add(B);
+  A.visible = false; B.visible = false;
+  if (kind === 'pipe') [-.3, 0, .3].forEach(a => [.45, .65].forEach(y => part(A, cylZ(.1, 3), lineMat(0xbfdbfe), a, y, 3.4)));
+  else if (kind === 'panel') part(A, bx(1.4, .7, 3), lineMat(0xf8fafc), 0, .6, 3.4);
+  else if (kind === 'jumbo') { part(A, bx(1, 1.1, 1), lineMat(0xf8fafc), 0, .75, 2.9); part(B, bx(1, 1.1, 1), lineMat(0xcbd5e1), 0, .75, 2.9); }
+  else { part(A, bx(1, .12, 1), lineMat(0x92400e), 0, .25, 2.9); part(A, bx(.95, .7, .9), lineMat(0x3b82f6), 0, .66, 2.9); }
+  return {g, A, B};
+}
+function mkTruck(color, kind) {
+  const g = new THREE.Group(); scene.add(g);
+  part(g, bx(2.3, .35, 7), lineMat(0x374151), 0, .6, -.2);
+  part(g, bx(2.2, 1.9, 1.9), lineMat(color), 0, 1.5, 2.9);
+  part(g, bx(2.0, .7, .05), lineMat(0x93c5fd, .7), 0, 1.9, 3.87);
+  part(g, bx(2.4, .15, 5), lineMat(0x6b7280), 0, .9, -.9);
+  [-1.2, 1.2].forEach(a => [2.7, -1.4, -2.9].forEach(b => part(g, new THREE.CylinderGeometry(.5, .5, .3, 14).rotateZ(Math.PI / 2), lineMat(0x111827), a, .5, b)));
+  const A = new THREE.Group(), B = new THREE.Group(); g.add(A); g.add(B);
+  A.visible = false; B.visible = false;
+  if (kind === 'pipe') [-.6, -.3, 0, .3, .6].forEach(a => [0, 1, 2].forEach(l => part(A, cylZ(.12, 4.6), lineMat(0xbfdbfe), a, 1.1 + l * .24, -.9)));
+  else part(A, bx(1.9, 1.3, 4.6), lineMat(0xf8fafc), 0, 1.7, -.9);
+  return {g, A, B};
+}
+function addFork(cfg) {
+  const f = cfg.truck ? mkTruck(cfg.color, cfg.kind) : mkFork(cfg.color, cfg.kind), R = mkRoute(cfg.pts);
+  forks.push({update(t) {
+    const d = t * cfg.speed + cfg.off, r = R.at(d), loaded = cfg.carry.includes(r.seg);
+    f.g.position.set(r.x, 0, r.z); f.g.rotation.y = r.ry;
+    const second = cfg.alt && Math.floor(d / R.total) % 2 === 1;
+    f.A.visible = loaded && !second; f.B.visible = loaded && second;
+  }});
+}
+// Finished goods: pipe (Area UPC aisle in front of the belling machines)
+lane([[69, 15.1], [150, 15.1]], 0x22c55e);
+addFork({color: 0xf59e0b, kind: 'pipe', pts: [[69, 15.1], [150, 15.1]], speed: 5, off: 0, carry: [0]});
+// Finished goods: ceiling (Produksi UPC aisle in front of the cutters)
+lane([[63, 110.2], [144, 110.2]], 0x22c55e);
+addFork({color: 0x06b6d4, kind: 'panel', pts: [[63, 110.2], [144, 110.2]], speed: 5, off: 10, carry: [0]});
+// Raw material: warehouse > mixer aisle (jumbo bags for pipe mixers, additive pallets for ceiling mixers)
+lane([[54.3, 52], [54.3, 63.4], [148, 63.4]], 0xfb923c);
+addFork({color: 0xef4444, kind: 'jumbo', alt: true, pts: [[54.3, 52], [54.3, 63.4], [148, 63.4], [54.3, 63.4]], speed: 6, off: 0, carry: [0, 1]});
+lane([[56.2, 52], [56.2, 64.9], [138, 64.9]], 0xfb923c);
+addFork({color: 0x84cc16, kind: 'bags', pts: [[56.2, 52], [56.2, 64.9], [138, 64.9], [56.2, 64.9]], speed: 6, off: 30, carry: [0, 1]});
+// Outbound: finished goods delivered to Finished Goods Store MI (west warehouse, x 5.5-25.5)
+{
+  // Stock already in the store: pipe bundles (north part) and ceiling panel stacks (south part)
+  const bm = [], bc = [], sm = [], sc = [];
+  const pal = [0xe5e7eb, 0x93c5fd, 0xcbd5e1, 0xf1f5f9], pan = [0xf8fafc, 0xf1f5f9, 0xe7d9bd, 0xf5f5f4];
+  for (let i = 0; i < 9; i++) for (let j = 0; j < 4; j++) for (let l = 0; l < 2; l++) {
+    bm.push(mtx(8 + i * 1.8, .45 + l * .95, 75 + j * 4.6));
+    bc.push(new THREE.Color(pal[(i + j + l) % 4]));
+  }
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 3; j++) for (let l = 0; l < 2; l++) {
+    sm.push(mtx(8.5 + i * 2.0, .45 + l * .95, 113.5 + j * 3.6));
+    sc.push(new THREE.Color(pan[(i + j + l) % 4]));
+  }
+  inst(bx(1.2, .9, 4), bm, bc);
+  inst(bx(1.6, .9, 3.2), sm, sc);
+  addLbl('Stock: pipe', 15, 3.4, 82);
+  addLbl('Stock: ceiling', 15, 3.4, 117);
+  addLbl('Outbound to Finished Goods Store MI', 2.8, 3, 40, 'dim');
+}
+// Pipe: out of Area UPC north door, west along the north road, south along the west road, into the store
+lane([[69, 15.1], [67.3, 15.1], [67.3, 5], [2.8, 5], [2.8, 95], [12, 95]], 0xa78bfa);
+addFork({truck: true, color: 0x7c3aed, kind: 'pipe', pts: [[69, 15.1], [67.3, 15.1], [67.3, 5], [2.8, 5], [2.8, 95], [12, 95], [2.8, 95], [2.8, 5], [67.3, 5], [67.3, 15.1]], speed: 7, off: 0, carry: [0, 1, 2, 3, 4]});
+// Ceiling: straight from the ceiling finished goods aisle, through Gudang Baru MI, into the store
+lane([[63, 110.2], [12, 110.2]], 0xa78bfa);
+addFork({truck: true, color: 0xdb2777, kind: 'panel', pts: [[63, 110.2], [12, 110.2]], speed: 7, off: 9, carry: [0]});
+// Site roads
+lane([[62, 121.5], [195, 121.5]], 0xfacc15);
+lane([[197, 12], [197, 120]], 0xfacc15);
+
+// Forklift / AGV units
+const agvBody = c => {
+  const g = new THREE.Group();
+  const b = new THREE.Mesh(new THREE.BoxGeometry(2, 1.2, 3), steel(c));
+  b.position.y = .8; b.castShadow = true; g.add(b);
+  const mast = new THREE.Mesh(new THREE.BoxGeometry(.2, 2.4, .2), steel(0x111827));
+  mast.position.set(0, 1.4, 1.6); g.add(mast);
+  scene.add(g); return g;
+};
+const agv1 = agvBody(0xf59e0b), agv2 = agvBody(0x22d3ee);
+const path1 = [[62, 121.5], [195, 121.5]];       // aisle between Area UPC and Produksi UPC
+const path2 = [[197, 12], [197, 120]];     // east access road
+function along(g, pts, dist) {
+  const n = pts.length; let L = 0;
+  for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; L += Math.hypot(b[0] - a[0], b[1] - a[1]); }
+  let s = dist % L;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (s <= l) {
+      const k = s / l;
+      g.position.set(a[0] + (b[0] - a[0]) * k, 0, a[1] + (b[1] - a[1]) * k);
+      g.rotation.y = Math.atan2(b[0] - a[0], b[1] - a[1]);
+      return;
+    }
+    s -= l;
+  }
+}
+
+// Dimension callouts from the plan
+addLbl(`${W.toFixed(1)} m`, 100, 0, -6, 'dim');
+addLbl(`${D.toFixed(1)} m`, 206, 0, D / 2, 'dim');
+addLbl('N', 100, 0, -16, 'dim');
+
+// ---------- Camera / orbit controls ----------
+const T = new THREE.Vector3(100, 0, D / 2);
+let th = -0.55, ph = 0.9, R = 230;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function camUpdate() {
+  const s = Math.sin(ph);
+  camera.position.set(T.x + R * s * Math.sin(th), T.y + R * Math.cos(ph), T.z + R * s * Math.cos(th));
+  camera.lookAt(T);
+}
+let drag = null, moved = 0;
+const canvas = $('c');
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => {
+  drag = {x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey};
+  moved = 0; canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!drag) { hover(e); return; }
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+  if (drag.pan) {
+    const k = R * .0018;
+    const rx = Math.cos(th), rz = -Math.sin(th), fx = -Math.sin(th), fz = -Math.cos(th);
+    T.x += -dx * rx * k + dy * fx * k; T.z += -dx * rz * k + dy * fz * k;
+  } else {
+    th -= dx * .006; ph = clamp(ph - dy * .005, .03, 1.5);
+  }
+});
+canvas.addEventListener('pointerup', e => { if (drag && moved < 5 && !drag.pan) pickAt(e); drag = null; });
+canvas.addEventListener('wheel', e => { R = clamp(R * (1 + e.deltaY * .001), 40, 500); e.preventDefault(); }, {passive: false});
+
+// ---------- Hover / pick ----------
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), tip = $('tip'), info = $('info');
+let hov = null;
+function hit(e) {
+  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const r = ray.intersectObjects(pick);
+  return r.length ? r[0].object : null;
+}
+function hover(e) {
+  const o = hit(e);
+  if (hov && hov !== o) hov.material.emissive.setHex(0);
+  hov = o;
+  if (o) {
+    o.material.emissive.setHex(0x1e3a5f);
+    tip.style.display = 'block'; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px';
+    tip.textContent = `${o.userData.n}: ${o.userData.w.toFixed(1)} x ${o.userData.d.toFixed(1)} m`;
+  } else tip.style.display = 'none';
+  canvas.style.cursor = o ? 'pointer' : 'grab';
+}
+function pickAt(e) { const o = hit(e); if (o) showInfo(o.userData); }
+function showInfo(u) {
+  info.innerHTML = `<b>${u.n}</b>
+  <table>
+    <tr><td>Length (X)</td><td>${u.w.toFixed(1)} m</td></tr>
+    <tr><td>Width (Z)</td><td>${u.d.toFixed(1)} m</td></tr>
+    <tr><td>Floor area</td><td>${(u.w * u.d).toFixed(0)} m&sup2;</td></tr>
+    <tr><td>From west edge (X)</td><td>${u.x0.toFixed(1)} to ${u.x1.toFixed(1)} m</td></tr>
+    <tr><td>From north edge (Z)</td><td>${u.z0.toFixed(1)} to ${u.z1.toFixed(1)} m</td></tr>
+    <tr><td>Height (assumed)</td><td>${u.h.toFixed(1)} m</td></tr>
+  </table>
+  <div class="muted">Plan dimensions traced at 1:700. Height is not on the plan.</div>`;
+}
+
+// ---------- Controls panel ----------
+let anim = true, showLbl = true;
+$('cAnim').onchange = e => anim = e.target.checked;
+$('cLbl').onchange = e => { showLbl = e.target.checked; lblBox.style.display = showLbl ? '' : 'none'; };
+$('rOp').oninput = e => zoneMeshes.forEach(m => m.material.opacity = e.target.value / 100);
+function setView(iso) {
+  $('bIso').classList.toggle('on', iso); $('bTop').classList.toggle('on', !iso);
+  if (iso) { th = -.55; ph = .9; R = 230; } else { th = 0; ph = .03; R = 200; }
+  T.set(100, 0, D / 2);
+}
+$('bIso').onclick = () => setView(true);
+$('bTop').onclick = () => setView(false);
+
+// ---------- Animation loop ----------
+const v = new THREE.Vector3();
+let t = 0, last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, .05); last = now;
+  if (anim) {
+    t += dt;
+    if ($('cSpin').checked) th += dt * .15;
+    supply.forEach(s => s.update(t));
+    lines.forEach(l => l.update(t));
+    forks.forEach(f => f.update(t));
+    beacons.forEach((b, i) => {
+      const k = Math.sin(t * 4 + i);
+      b.material.color.setHex(k > 0 ? 0x22c55e : 0xf59e0b);
+      b.scale.setScalar(1 + .3 * k);
+    });
+    spinners.forEach(s => s.rotation.y += dt * 5);
+    along(agv1, path1, t * 8);
+    along(agv2, path2, t * 6);
+  }
+  camUpdate();
+  renderer.render(scene, camera);
+  if (showLbl) labels.forEach(l => {
+    v.copy(l.p).project(camera);
+    const x = (v.x * .5 + .5) * innerWidth, y = (-v.y * .5 + .5) * innerHeight;
+    l.el.style.transform = `translate(${x.toFixed(0)}px,${y.toFixed(0)}px) translate(-50%,-100%)`;
+    l.el.style.opacity = v.z < 1 ? '1' : '0';
+  });
+  requestAnimationFrame(loop);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
